@@ -1,0 +1,47 @@
+# clasp authentication
+.clasprc.json
+
+# Local clasp project binding
+.clasp.json
+
+# Environment and credentials
+.env
+.env.*
+credentials.json
+client_secret.json
+client_secret_*.json
+token.json
+
+# Service account credentials
+service-account*.json
+service_account*.json
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+tmp/
+temp/
+
+# Diff and patch files
+diff_*.txt
+*.diff
+*.patch
+*.orig
+*.rej
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# VS Code
+.vscode/
+*.code-workspace
