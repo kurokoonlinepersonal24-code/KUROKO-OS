@@ -39,6 +39,7 @@ const MA2_CONFIG = Object.freeze({
   MASTER_COLUMNS: Object.freeze({
     ENROLLMENT_STATUS: 3,
     CLIENT_NAME: 6,
+    CONTRACT_DATE: 10,
     START_DATE: 11,
     SUPPORT_REPORT: 18
   }),
@@ -65,6 +66,7 @@ const MA2_CONFIG = Object.freeze({
       surveyKey: 'METABOLISM',
       surveyName: '代謝チェックシート',
       triggerHandler: 'MA2_handleMetabolismSubmit',
+      useContractDateForInitial: true,
 
       nameQuestionCandidates: Object.freeze(['お名前', '名前']),
       targetLabelColumn: 10,
@@ -501,6 +503,35 @@ function MA2_processFormSubmit_(e, surveyConfig) {
       );
     }
 
+    let contractDayDifference = null;
+
+    if (surveyConfig.useContractDateForInitial) {
+      if (!MA2_isValidDate_(client.contractDate)) {
+        throw new Error(
+          'クライアントマスターJ列の契約日が未入力、または日付ではありません。'
+        );
+      }
+
+      const startDayDifferenceFromContract =
+        MA2_getDayDifference_(
+          client.startDate,
+          client.contractDate,
+          context.timeZone
+        );
+
+      if (startDayDifferenceFromContract < 0) {
+        throw new Error(
+          'クライアントマスターJ列の契約日がK列の開始日より後です。'
+        );
+      }
+
+      contractDayDifference = MA2_getDayDifference_(
+        state.responseTimestamp,
+        client.contractDate,
+        context.timeZone
+      );
+    }
+
     state.dayDifference = MA2_getDayDifference_(
       state.responseTimestamp,
       client.startDate,
@@ -509,7 +540,8 @@ function MA2_processFormSubmit_(e, surveyConfig) {
 
     const round = MA2_determineRound_(
       surveyConfig,
-      state.dayDifference
+      state.dayDifference,
+      contractDayDifference
     );
 
     if (!round) {
@@ -797,6 +829,10 @@ function MA2_findClient_(masterSheet, normalizedName) {
         rawValues[i][
           MA2_CONFIG.MASTER_COLUMNS.START_DATE - 1
         ],
+      contractDate:
+        rawValues[i][
+          MA2_CONFIG.MASTER_COLUMNS.CONTRACT_DATE - 1
+        ],
       supportReportId:
         MA2_getSpreadsheetIdFromCell_(reportCell)
     });
@@ -820,9 +856,14 @@ function MA2_findClient_(masterSheet, normalizedName) {
 
 function MA2_determineRound_(
   surveyConfig,
-  dayDifference
+  dayDifference,
+  contractDayDifference
 ) {
-  if (dayDifference <= 0) {
+  const isInitial = surveyConfig.useContractDateForInitial
+    ? contractDayDifference >= 0 && dayDifference <= 3
+    : dayDifference <= 0;
+
+  if (isInitial) {
     return {
       roundKey: 'INITIAL',
       roundLabel:
