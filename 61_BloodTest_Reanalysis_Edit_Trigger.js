@@ -1,0 +1,394 @@
+/**
+ * KUROKO OS 血液検査「再分析開始」処理（BTORREANALYSIS）。
+ *
+ * サポート日報のインストール型編集トリガー専用。
+ * イベント元日報の値を共通判定へ戻し、59番の内部転送部品で
+ * 同じ日報へ再反映する。最新Form回答は処理対象の解決に使用しない。
+ *
+ * NOTE: Spreadsheetをコピーしてもインストール型トリガーは継承されない。
+ * 本番全クライアントへの展開と入会処理への組込みは別工程とする。
+ */
+
+const BTORREANALYSIS_CONFIG_ = Object.freeze({
+  HANDLER_FUNCTION: 'BTORREANALYSIS_handleSupportDailyEdit',
+  ANALYSIS_SHEET_NAME: '血液検査分析',
+  STATUS_EDIT_RANGE: 'F4:F5',
+  STATUS_CELL: 'F4',
+  STATUS_REANALYSIS: '再分析開始',
+  STATUS_REFLECTED: '反映',
+  STATUS_ERROR: 'エラー',
+  VALUE_COLUMN: 3,
+  OCR_SHEET_NAME: 'OCR貼り付け',
+  LOCK_WAIT_MS: 30000
+});
+
+/**
+ * サポート日報用インストール型編集トリガーの入口。
+ * @param {GoogleAppsScript.Events.SheetsOnEdit} e 編集イベント
+ * @return {Object|undefined} 対象編集時だけ安全サマリーを返す
+ */
+function BTORREANALYSIS_handleSupportDailyEdit(e) {
+  if (!BTORREANALYSIS_isTargetEdit_(e)) return;
+
+  const result = BTORREANALYSIS_createResult_();
+  const lock = LockService.getScriptLock();
+  let commonSnapshot = null;
+  let destinationSnapshot = null;
+  let commonWriteStarted = false;
+  let destinationWriteStarted = false;
+  let targetVerified = false;
+
+  try {
+    result.lockAcquired = lock.tryLock(BTORREANALYSIS_CONFIG_.LOCK_WAIT_MS);
+    if (!result.lockAcquired) {
+      throw BTORREANALYSIS_error_('BTORREANALYSIS_LOCK_UNAVAILABLE');
+    }
+    BTORREANALYSIS_requireHelpers_();
+
+    const eventSpreadsheet = e.source;
+    const analysisSheet = BTORPROD_requireUniqueSheet_(
+      eventSpreadsheet, BTORREANALYSIS_CONFIG_.ANALYSIS_SHEET_NAME,
+      'BTORREANALYSIS_ANALYSIS_SHEET_NOT_UNIQUE');
+    BTORREANALYSIS_requireStatusAnchor_(analysisSheet);
+
+    const clientId = BTORREANALYSIS_readEventClientId_(eventSpreadsheet);
+    const registeredClient = BTORPROD_resolveClient_(clientId);
+    if (String(registeredClient.supportDailyId) !==
+        String(eventSpreadsheet.getId())) {
+      throw BTORREANALYSIS_error_('BTORREANALYSIS_EVENT_SOURCE_MISMATCH');
+    }
+    BTORPROD_verifySupportDailyIdentity_(eventSpreadsheet, clientId);
+    targetVerified = true;
+    result.targetVerified = true;
+
+    const commonSpreadsheet = BTORPROD_openJudgmentSpreadsheet_();
+    const easyInputSheet = BTORPROD_requireUniqueSheet_(
+      commonSpreadsheet, BTORPROD_CONFIG_.SOURCE_SHEET_NAME,
+      'BTORREANALYSIS_SOURCE_SHEET_NOT_UNIQUE');
+    const sourceContract = BTORPROD_readSource_(easyInputSheet);
+    const currentDestination = BTORPROD_readDestination_(
+      analysisSheet, sourceContract);
+    const pairs = BTORREANALYSIS_buildPairs_(
+      analysisSheet, currentDestination);
+    result.inputItemCount = pairs.length;
+
+    const ocrSheet = BTORPROD_requireUniqueSheet_(
+      commonSpreadsheet, BTORREANALYSIS_CONFIG_.OCR_SHEET_NAME,
+      'BTORREANALYSIS_OCR_SHEET_NOT_UNIQUE');
+    const rowCount = BTORINPUT60_CONFIG_.OCR_END_ROW -
+      BTORINPUT60_CONFIG_.OCR_START_ROW + 1;
+    const inputRange = ocrSheet.getRange(
+      BTORINPUT60_CONFIG_.OCR_START_ROW, 1, rowCount, 2);
+    const formulaRange = ocrSheet.getRange(
+      BTORINPUT60_CONFIG_.OCR_START_ROW, 3, rowCount, 1);
+    BTORINPUT60_preflightWriteRange_(inputRange, formulaRange);
+
+    commonSnapshot = {
+      inputRange: inputRange,
+      values: inputRange.getValues(),
+      formulaRange: formulaRange,
+      formulas: formulaRange.getFormulas()
+    };
+    const expectedOcrValues = BTORINPUT60_buildOutputMatrix_(
+      pairs, rowCount);
+
+    commonWriteStarted = true;
+    inputRange.clearContent();
+    inputRange.setValues(expectedOcrValues);
+    SpreadsheetApp.flush();
+    if (!BTORINPUT60_matrixEqual_(inputRange.getValues(), expectedOcrValues) ||
+        !BTORINPUT60_matrixEqual_(
+          formulaRange.getFormulas(), commonSnapshot.formulas)) {
+      throw BTORREANALYSIS_error_('BTORREANALYSIS_OCR_VERIFY_FAILED');
+    }
+    result.ocrInputUpdated = true;
+
+    const recalculatedSource = BTORPROD_readSource_(easyInputSheet);
+    const destination = BTORPROD_readDestination_(
+      analysisSheet, recalculatedSource);
+    result.sourceItemCount = recalculatedSource.rows.length;
+    result.matchedItemCount = destination.matchedRows.length;
+    BTORPROD_preflight_(recalculatedSource, destination, analysisSheet);
+    result.preflightPassed = true;
+
+    destinationSnapshot = BTORPROD_snapshot_(analysisSheet, destination);
+    destinationWriteStarted = true;
+    BTORPROD_writeTransfer_(analysisSheet, recalculatedSource, destination);
+    SpreadsheetApp.flush();
+
+    const verification = BTORPROD_verifyTransfer_(
+      analysisSheet, recalculatedSource, destination, destinationSnapshot);
+    result.valueVerificationPassed = verification.valuesMatched &&
+      verification.keysUnchanged && verification.nonTargetsUnchanged;
+    result.colorVerificationPassed = verification.colorsMatched;
+    if (!result.valueVerificationPassed || !result.colorVerificationPassed) {
+      throw BTORREANALYSIS_error_(
+        'BTORREANALYSIS_DESTINATION_VERIFY_FAILED');
+    }
+
+    BTORREANALYSIS_setStatus_(
+      analysisSheet, BTORREANALYSIS_CONFIG_.STATUS_REFLECTED);
+    result.statusUpdated = true;
+    result.transferredItemCount = recalculatedSource.rows.length;
+    result.rollbackStatus = 'NOT_REQUIRED';
+    result.status = 'APPLIED';
+  } catch (error) {
+    BTORREANALYSIS_addReason_(result, BTORREANALYSIS_errorCode_(error));
+    let rollbackFailed = false;
+
+    if (destinationWriteStarted && destinationSnapshot) {
+      try {
+        BTORPROD_rollback_(destinationSnapshot);
+      } catch (destinationRollbackError) {
+        rollbackFailed = true;
+        BTORREANALYSIS_addReason_(
+          result, 'BTORREANALYSIS_DESTINATION_ROLLBACK_FAILED');
+      }
+    }
+    if (commonWriteStarted && commonSnapshot) {
+      try {
+        BTORREANALYSIS_restoreCommonInput_(commonSnapshot);
+      } catch (commonRollbackError) {
+        rollbackFailed = true;
+        BTORREANALYSIS_addReason_(
+          result, 'BTORREANALYSIS_COMMON_ROLLBACK_FAILED');
+      }
+    }
+
+    result.rollbackStatus = rollbackFailed ? 'FAILED' :
+      (destinationWriteStarted || commonWriteStarted ? 'ROLLED_BACK' :
+        'NOT_REQUIRED');
+    result.status = rollbackFailed ? 'PARTIAL_ERROR' : 'BLOCKING';
+
+    if (targetVerified) {
+      try {
+        BTORREANALYSIS_setStatus_(
+          e.range.getSheet(), BTORREANALYSIS_CONFIG_.STATUS_ERROR);
+        result.errorStatusUpdated = true;
+      } catch (statusError) {
+        result.errorStatusUpdated = false;
+        BTORREANALYSIS_addReason_(
+          result, 'BTORREANALYSIS_ERROR_STATUS_UPDATE_FAILED');
+      }
+    }
+  } finally {
+    if (result.lockAcquired) lock.releaseLock();
+    BTORREANALYSIS_logSafe_(result);
+  }
+  return result;
+}
+
+/**
+ * 最新Form回答のClient IDから一意解決した日報1件だけに
+ * 編集トリガーを設定する。全クライアント展開には使用しない。
+ * @return {Object} ID・氏名を含まない安全サマリー
+ */
+function BTORREANALYSIS_installLatestTestSupportDailyTrigger() {
+  const result = {
+    status: 'CHECKING', testTargetVerified: false,
+    existingTriggerCount: 0, triggerCreated: false,
+    blockingReasonCodes: []
+  };
+  try {
+    BTORREANALYSIS_requireHelpers_();
+    const clientId = BTORPROD_readLatestClientId_();
+    const client = BTORPROD_resolveClient_(clientId);
+    const spreadsheet = SpreadsheetApp.openById(client.supportDailyId);
+    BTORPROD_verifySupportDailyIdentity_(spreadsheet, clientId);
+    result.testTargetVerified = true;
+
+    const matches = ScriptApp.getProjectTriggers().filter(function(trigger) {
+      return trigger.getHandlerFunction() ===
+          BTORREANALYSIS_CONFIG_.HANDLER_FUNCTION &&
+        trigger.getEventType() === ScriptApp.EventType.ON_EDIT &&
+        String(trigger.getTriggerSourceId() || '') ===
+          String(spreadsheet.getId());
+    });
+    result.existingTriggerCount = matches.length;
+    if (matches.length > 1) {
+      throw BTORREANALYSIS_error_(
+        'BTORREANALYSIS_TEST_TRIGGER_DUPLICATE');
+    }
+    if (matches.length === 0) {
+      ScriptApp.newTrigger(BTORREANALYSIS_CONFIG_.HANDLER_FUNCTION)
+        .forSpreadsheet(spreadsheet).onEdit().create();
+      result.triggerCreated = true;
+    }
+    result.status = result.triggerCreated ? 'CREATED' : 'ALREADY_EXISTS';
+  } catch (error) {
+    result.status = 'BLOCKING';
+    result.blockingReasonCodes.push(BTORREANALYSIS_errorCode_(error));
+  }
+  console.log('BTORREANALYSIS_TRIGGER_SUMMARY ' + JSON.stringify(result));
+  return result;
+}
+
+function BTORREANALYSIS_isTargetEdit_(e) {
+  if (!e || !e.range || !e.source) return false;
+  const sheet = e.range.getSheet();
+  if (sheet.getName() !== BTORREANALYSIS_CONFIG_.ANALYSIS_SHEET_NAME) {
+    return false;
+  }
+  const statusRange = sheet.getRange(
+    BTORREANALYSIS_CONFIG_.STATUS_EDIT_RANGE);
+  const rowsOverlap = e.range.getRow() <= statusRange.getLastRow() &&
+    e.range.getLastRow() >= statusRange.getRow();
+  const columnsOverlap = e.range.getColumn() <= statusRange.getLastColumn() &&
+    e.range.getLastColumn() >= statusRange.getColumn();
+  if (!rowsOverlap || !columnsOverlap) return false;
+  return String(sheet.getRange(BTORREANALYSIS_CONFIG_.STATUS_CELL)
+    .getDisplayValue() || '') === BTORREANALYSIS_CONFIG_.STATUS_REANALYSIS;
+}
+
+function BTORREANALYSIS_buildPairs_(sheet, destination) {
+  if (destination.matchedRows.length !== BTORPROD_CONFIG_.EXPECTED_ITEM_COUNT) {
+    throw BTORREANALYSIS_error_('BTORREANALYSIS_ITEM_COUNT_MISMATCH');
+  }
+  const pairs = destination.matchedRows.map(function(match) {
+    const rawLabel = BTORPROD_text_(match.destination.itemName);
+    if (!rawLabel) {
+      throw BTORREANALYSIS_error_('BTORREANALYSIS_ITEM_NAME_EMPTY');
+    }
+    return {
+      rawLabel: rawLabel,
+      value: sheet.getRange(match.destination.destinationRow,
+        BTORREANALYSIS_CONFIG_.VALUE_COLUMN).getValue()
+    };
+  });
+  const seen = {};
+  pairs.forEach(function(pair) {
+    const key = BTORPROD_normalizeItemName_(pair.rawLabel);
+    if (Object.prototype.hasOwnProperty.call(seen, key)) {
+      throw BTORREANALYSIS_error_('BTORREANALYSIS_ITEM_DUPLICATE');
+    }
+    seen[key] = true;
+  });
+  return pairs;
+}
+
+function BTORREANALYSIS_readEventClientId_(spreadsheet) {
+  const dashboardSheet = BTORPROD_requireUniqueSheet_(
+    spreadsheet, BTORPROD_CONFIG_.SUPPORT_DASHBOARD_SHEET_NAME,
+    'BTORREANALYSIS_SUPPORT_DASHBOARD_NOT_UNIQUE');
+  const clientId = BTORPROD_text_(dashboardSheet.getRange(
+    BTORPROD_CONFIG_.SUPPORT_DASHBOARD_CLIENT_ID_CELL).getDisplayValue());
+  if (!clientId) {
+    throw BTORREANALYSIS_error_('BTORREANALYSIS_CLIENT_ID_EMPTY');
+  }
+  return clientId;
+}
+
+function BTORREANALYSIS_requireStatusAnchor_(sheet) {
+  const statusCell = sheet.getRange(BTORREANALYSIS_CONFIG_.STATUS_CELL);
+  if (!statusCell.canEdit()) {
+    throw BTORREANALYSIS_error_('BTORREANALYSIS_STATUS_NOT_EDITABLE');
+  }
+  if (BTORPROD_text_(statusCell.getFormula())) {
+    throw BTORREANALYSIS_error_('BTORREANALYSIS_STATUS_HAS_FORMULA');
+  }
+  const merged = statusCell.getMergedRanges();
+  if (merged.length && (merged.length !== 1 ||
+      merged[0].getRow() !== statusCell.getRow() ||
+      merged[0].getColumn() !== statusCell.getColumn() ||
+      merged[0].getLastRow() < 5)) {
+    throw BTORREANALYSIS_error_('BTORREANALYSIS_STATUS_MERGE_INVALID');
+  }
+}
+
+function BTORREANALYSIS_setStatus_(sheet, value) {
+  BTORREANALYSIS_requireStatusAnchor_(sheet);
+  const statusCell = sheet.getRange(BTORREANALYSIS_CONFIG_.STATUS_CELL);
+  statusCell.setValue(value);
+  SpreadsheetApp.flush();
+  if (String(statusCell.getDisplayValue() || '') !== value) {
+    throw BTORREANALYSIS_error_('BTORREANALYSIS_STATUS_VERIFY_FAILED');
+  }
+}
+
+function BTORREANALYSIS_restoreCommonInput_(snapshot) {
+  snapshot.inputRange.setValues(snapshot.values);
+  SpreadsheetApp.flush();
+  if (!BTORINPUT60_matrixEqual_(
+    snapshot.inputRange.getValues(), snapshot.values) ||
+      !BTORINPUT60_matrixEqual_(
+        snapshot.formulaRange.getFormulas(), snapshot.formulas)) {
+    throw BTORREANALYSIS_error_('BTORREANALYSIS_COMMON_ROLLBACK_VERIFY_FAILED');
+  }
+}
+
+function BTORREANALYSIS_requireHelpers_() {
+  if (typeof BTORPROD_readLatestClientId_ !== 'function' ||
+      typeof BTORPROD_resolveClient_ !== 'function' ||
+      typeof BTORPROD_verifySupportDailyIdentity_ !== 'function' ||
+      typeof BTORPROD_openJudgmentSpreadsheet_ !== 'function' ||
+      typeof BTORPROD_readSource_ !== 'function' ||
+      typeof BTORPROD_readDestination_ !== 'function' ||
+      typeof BTORPROD_preflight_ !== 'function' ||
+      typeof BTORPROD_snapshot_ !== 'function' ||
+      typeof BTORPROD_writeTransfer_ !== 'function' ||
+      typeof BTORPROD_verifyTransfer_ !== 'function' ||
+      typeof BTORPROD_rollback_ !== 'function' ||
+      typeof BTORPROD_requireUniqueSheet_ !== 'function' ||
+      typeof BTORPROD_normalizeItemName_ !== 'function' ||
+      typeof BTORPROD_text_ !== 'function' ||
+      typeof BTORINPUT60_preflightWriteRange_ !== 'function' ||
+      typeof BTORINPUT60_buildOutputMatrix_ !== 'function' ||
+      typeof BTORINPUT60_matrixEqual_ !== 'function' ||
+      typeof BTORPROD_CONFIG_ === 'undefined' ||
+      typeof BTORINPUT60_CONFIG_ === 'undefined') {
+    throw BTORREANALYSIS_error_('BTORREANALYSIS_HELPER_UNAVAILABLE');
+  }
+}
+
+function BTORREANALYSIS_createResult_() {
+  return {
+    status: 'CHECKING', lockAcquired: false, targetVerified: false,
+    inputItemCount: 0, ocrInputUpdated: false, sourceItemCount: 0,
+    matchedItemCount: 0, preflightPassed: false,
+    transferredItemCount: 0, valueVerificationPassed: false,
+    colorVerificationPassed: false, statusUpdated: false,
+    errorStatusUpdated: false, rollbackStatus: 'NOT_REQUIRED',
+    blockingReasonCodes: []
+  };
+}
+
+function BTORREANALYSIS_error_(code) {
+  const error = new Error(code);
+  error.btorReanalysisCode = code;
+  return error;
+}
+
+function BTORREANALYSIS_errorCode_(error) {
+  const code = String(error &&
+    (error.btorReanalysisCode || error.code || error.message) || '');
+  if (/^BTORREANALYSIS_[A-Z0-9_]+$/.test(code)) return code;
+  if (/^BTORPROD_[A-Z0-9_]+$/.test(code)) return code;
+  if (/^BTORINPUT60_[A-Z0-9_]+$/.test(code)) return code;
+  return 'BTORREANALYSIS_UNEXPECTED_ERROR';
+}
+
+function BTORREANALYSIS_addReason_(result, code) {
+  if (result.blockingReasonCodes.indexOf(code) === -1) {
+    result.blockingReasonCodes.push(code);
+  }
+}
+
+function BTORREANALYSIS_logSafe_(result) {
+  console.log('BTORREANALYSIS_SUMMARY ' + JSON.stringify({
+    status: result.status,
+    lockAcquired: result.lockAcquired,
+    targetVerified: result.targetVerified,
+    inputItemCount: result.inputItemCount,
+    ocrInputUpdated: result.ocrInputUpdated,
+    sourceItemCount: result.sourceItemCount,
+    matchedItemCount: result.matchedItemCount,
+    preflightPassed: result.preflightPassed,
+    transferredItemCount: result.transferredItemCount,
+    valueVerificationPassed: result.valueVerificationPassed,
+    colorVerificationPassed: result.colorVerificationPassed,
+    statusUpdated: result.statusUpdated,
+    errorStatusUpdated: result.errorStatusUpdated,
+    rollbackStatus: result.rollbackStatus,
+    blockingReasonCodes: result.blockingReasonCodes.slice()
+  }));
+}
