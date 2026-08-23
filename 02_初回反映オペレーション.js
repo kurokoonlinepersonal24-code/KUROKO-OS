@@ -23,8 +23,11 @@
 /** クライアントマスターのシート名 */
 const MASTER_SHEET_NAME = 'クライアントマスター';
 
-/** サポート日報内の反映先シート名 */
-const DASHBOARD_SHEET_NAME = '記録ダッシュボード';
+/** サポート日報内の基本情報反映先シート名 */
+const CLIENT_DASHBOARD_SHEET_NAME = 'クライアントダッシュボード';
+
+/** 既存カレンダーの書式更新対象シート名 */
+const CALENDAR_DASHBOARD_SHEET_NAME = '記録ダッシュボード';
 
 
 
@@ -37,6 +40,8 @@ const DASHBOARD_SHEET_NAME = '記録ダッシュボード';
 
 const INITIAL_REFLECTION_COLUMN = 2;  // B列：初期反映オペレーション
 const ADMISSION_STATUS_COLUMN = 3;    // C列：入会オペレーション
+const INITIAL_REFLECTION_CLIENT_ID_COLUMN = 4;          // D列：顧客ID
+const INITIAL_REFLECTION_LINE_NAME_COLUMN = 5;          // E列：LINE name
 const INITIAL_REFLECTION_CLIENT_NAME_COLUMN = 6;        // F列：クライアント名
 const INITIAL_REFLECTION_COURSE_NAME_COLUMN = 7;         // G列：コース名
 const INITIAL_REFLECTION_START_DATE_COLUMN = 11;         // K列：開始日
@@ -59,14 +64,48 @@ const STATUS_ERROR = 'エラー';
 
 
 /* ============================================================
- * 記録ダッシュボードの反映先セル
+ * クライアントダッシュボードの反映先セル
  * ============================================================
  */
 
-const CLIENT_NAME_DESTINATION_CELL = 'C2';
-const EMAIL_DESTINATION_CELL = 'C3';
-const START_DATE_DESTINATION_CELL = 'F2';
-const COURSE_NAME_DESTINATION_CELL = 'I2';
+const CLIENT_ID_DESTINATION_CELL = 'M1';
+const EMAIL_DESTINATION_CELL = 'M2';
+const CLIENT_NAME_DESTINATION_CELL = 'B7';
+const LINE_NAME_DESTINATION_CELL = 'D7';
+const COURSE_NAME_DESTINATION_CELL = 'F7';
+const START_DATE_DESTINATION_CELL = 'H7';
+const END_DATE_DESTINATION_CELL = 'J7';
+const METABOLIC_SCORE_DESTINATION_CELL = 'D16';
+const METABOLIC_EVALUATION_DESTINATION_CELL = 'E16';
+const METABOLIC_JUDGMENT_DESTINATION_CELL = 'F16';
+
+const END_DATE_FORMULA =
+  '=IF(OR(H7="",F7=""),"",' +
+  'IF(REGEXMATCH(F7,"[3３][かヶケヵカ]月"),H7+90,' +
+  'IF(REGEXMATCH(F7,"[6６][かヶケヵカ]月"),H7+180,"")))';
+
+const END_DATE_FORMULA_VERSION_2 =
+  '=IF(OR(H7="",F7=""),"",' +
+  'IF(REGEXMATCH(F7,"[3３][かヶケヵカ]月"),H7+90,' +
+  'IF(REGEXMATCH(F7,"[6６][かヶケヵカ]月"),H7+180,"")))';
+
+const METABOLIC_SCORE_FORMULA =
+  '=IF(\'記録の比較\'!R30<>"",\'記録の比較\'!R30,' +
+  'IF(\'記録の比較\'!P30<>"",\'記録の比較\'!P30,' +
+  'IF(\'記録の比較\'!N30<>"",\'記録の比較\'!N30,' +
+  'IF(\'記録の比較\'!L30<>"",\'記録の比較\'!L30,""))))';
+
+const METABOLIC_EVALUATION_FORMULA =
+  '=IF(\'記録の比較\'!R32<>"",\'記録の比較\'!R32,' +
+  'IF(\'記録の比較\'!P32<>"",\'記録の比較\'!P32,' +
+  'IF(\'記録の比較\'!N32<>"",\'記録の比較\'!N32,' +
+  'IF(\'記録の比較\'!L32<>"",\'記録の比較\'!L32,""))))';
+
+const METABOLIC_JUDGMENT_FORMULA =
+  '=IF(\'記録の比較\'!R34<>"",\'記録の比較\'!R34,' +
+  'IF(\'記録の比較\'!P34<>"",\'記録の比較\'!P34,' +
+  'IF(\'記録の比較\'!N34<>"",\'記録の比較\'!N34,' +
+  'IF(\'記録の比較\'!L34<>"",\'記録の比較\'!L34,""))))';
 
 
 /* ============================================================
@@ -75,21 +114,21 @@ const COURSE_NAME_DESTINATION_CELL = 'I2';
  *
  * 配列の同じ位置同士が対応します。
  *
- * A7:A36 ↔ B7:B36
- * G7:G36 ↔ H7:H36
- * M7:M36 ↔ N7:N36
+ * A5:A34 ↔ B5:B34
+ * G5:G34 ↔ H5:H34
+ * M5:M34 ↔ N5:N34
  */
 
 const CALENDAR_DAY_RANGES = [
-  'A7:A36',
-  'G7:G36',
-  'M7:M36'
+  'A5:A34',
+  'G5:G34',
+  'M5:M34'
 ];
 
 const CALENDAR_DATE_RANGES = [
-  'B7:B36',
-  'H7:H36',
-  'N7:N36'
+  'B5:B34',
+  'H5:H34',
+  'N5:N34'
 ];
 
 
@@ -248,6 +287,14 @@ function processInitialReflectionRow_(
       rowValues[ADMISSION_STATUS_COLUMN - 1]
     );
 
+    const clientId = normalizeText_(
+      rowValues[INITIAL_REFLECTION_CLIENT_ID_COLUMN - 1]
+    );
+
+    const lineName = normalizeText_(
+      rowValues[INITIAL_REFLECTION_LINE_NAME_COLUMN - 1]
+    );
+
     const courseName = normalizeText_(
       rowValues[INITIAL_REFLECTION_COURSE_NAME_COLUMN - 1]
     );
@@ -305,15 +352,28 @@ function processInitialReflectionRow_(
     const supportSpreadsheet =
       SpreadsheetApp.openById(spreadsheetId);
 
-    const dashboardSheet =
+    const clientDashboardSheet =
       supportSpreadsheet.getSheetByName(
-        DASHBOARD_SHEET_NAME
+        CLIENT_DASHBOARD_SHEET_NAME
       );
 
-    if (!dashboardSheet) {
+    if (!clientDashboardSheet) {
       throw new Error(
         'サポート日報に「' +
-        DASHBOARD_SHEET_NAME +
+        CLIENT_DASHBOARD_SHEET_NAME +
+        '」シートが見つかりません。'
+      );
+    }
+
+    const calendarDashboardSheet =
+      supportSpreadsheet.getSheetByName(
+        CALENDAR_DASHBOARD_SHEET_NAME
+      );
+
+    if (!calendarDashboardSheet) {
+      throw new Error(
+        'サポート日報に「' +
+        CALENDAR_DASHBOARD_SHEET_NAME +
         '」シートが見つかりません。'
       );
     }
@@ -322,9 +382,11 @@ function processInitialReflectionRow_(
 
     // 基本情報を反映
     reflectBasicInformation_(
-      dashboardSheet,
+      clientDashboardSheet,
       {
+        clientId: clientId,
         clientName: clientName,
+        lineName: lineName,
         email: email,
         startDate: startDate,
         courseName: courseName
@@ -333,9 +395,43 @@ function processInitialReflectionRow_(
 
     // 既存カレンダーの書式を更新
     formatExistingCalendar_(
-      dashboardSheet,
+      calendarDashboardSheet,
       holidayCalendar
     );
+
+    // M1・マスターD/R列の反映後、作成済み日報へ再分析トリガーを保証する。
+    // 失敗しても入会・初期反映の成果は巻き戻さず、WARNINGとして残す。
+    SpreadsheetApp.flush();
+    let reanalysisTriggerResult;
+    try {
+      if (typeof BTORREANALYSIS_ensureSupportDailyEditTrigger_ !==
+          'function') {
+        throw new Error('BTORREANALYSIS_TRIGGER_HELPER_UNAVAILABLE');
+      }
+      reanalysisTriggerResult =
+        BTORREANALYSIS_ensureSupportDailyEditTrigger_(
+          spreadsheetId,
+          clientId
+        );
+    } catch (triggerError) {
+      reanalysisTriggerResult = {
+        status: 'BLOCKING',
+        existingTriggerCount: 0,
+        triggerCreated: false,
+        blockingReasonCodes: ['BTORREANALYSIS_TRIGGER_UNEXPECTED_ERROR']
+      };
+    }
+    console.log('INITIAL_REFLECTION_REANALYSIS_TRIGGER ' + JSON.stringify({
+      integrationStatus:
+        reanalysisTriggerResult.status === 'CREATED' ||
+        reanalysisTriggerResult.status === 'ALREADY_EXISTS' ?
+          'SUCCESS' : 'WARNING',
+      status: reanalysisTriggerResult.status,
+      existingTriggerCount: reanalysisTriggerResult.existingTriggerCount,
+      triggerCreated: reanalysisTriggerResult.triggerCreated,
+      blockingReasonCodes:
+        (reanalysisTriggerResult.blockingReasonCodes || []).slice()
+    }));
 
     // 正常終了
     statusCell.setValue("終了");
@@ -379,12 +475,14 @@ function processInitialReflectionRow_(
 
 /**
  * ============================================================
- * 基本情報を記録ダッシュボードへ反映する
+ * 基本情報をクライアントダッシュボードへ反映する
  * ============================================================
  *
  * @param {GoogleAppsScript.Spreadsheet.Sheet} dashboardSheet
  * @param {{
+ *   clientId: string,
  *   clientName: string,
+ *   lineName: string,
  *   email: string,
  *   startDate: Date,
  *   courseName: string
@@ -394,21 +492,83 @@ function reflectBasicInformation_(
   dashboardSheet,
   information
 ) {
+  const dashboardVersion = KUROKO_getDashboardVersion_(dashboardSheet);
+  const cellMap = KUROKO_getDashboardCellMap_(
+    dashboardSheet,
+    dashboardVersion
+  );
+  const targetCells = [
+    cellMap.clientId,
+    cellMap.clientName,
+    cellMap.lineName,
+    cellMap.planName,
+    cellMap.startDate,
+    cellMap.endDate,
+    cellMap.metabolicScore,
+    cellMap.metabolicEvaluation
+  ];
+  if (dashboardVersion === 'VERSION_2' && cellMap.dashboardTitle) {
+    targetCells.push(cellMap.dashboardTitle);
+  }
+  if (cellMap.email) targetCells.push(cellMap.email);
+  if (cellMap.metabolicJudgment) {
+    targetCells.push(cellMap.metabolicJudgment);
+  }
+  KUROKO_validateDashboardTargetCells_(dashboardSheet, targetCells);
+
+  if (dashboardVersion === 'VERSION_2' && cellMap.dashboardTitle) {
+    dashboardSheet
+      .getRange(cellMap.dashboardTitle)
+      .setValue(information.clientName + ' 様 Client Dashboard');
+  }
+
   dashboardSheet
-    .getRange(CLIENT_NAME_DESTINATION_CELL)
+    .getRange(cellMap.clientId)
+    .setValue(information.clientId);
+
+  dashboardSheet
+    .getRange(cellMap.clientName)
     .setValue(information.clientName);
 
   dashboardSheet
-    .getRange(EMAIL_DESTINATION_CELL)
-    .setValue(information.email);
+    .getRange(cellMap.lineName)
+    .setValue(information.lineName);
+
+  if (cellMap.email) {
+    dashboardSheet
+      .getRange(cellMap.email)
+      .setValue(information.email);
+  }
 
   dashboardSheet
-    .getRange(START_DATE_DESTINATION_CELL)
+    .getRange(cellMap.startDate)
     .setValue(information.startDate);
 
   dashboardSheet
-    .getRange(COURSE_NAME_DESTINATION_CELL)
+    .getRange(cellMap.planName)
     .setValue(information.courseName);
+
+  dashboardSheet
+    .getRange(cellMap.endDate)
+    .setFormula(
+      dashboardVersion === 'VERSION_2'
+        ? END_DATE_FORMULA_VERSION_2
+        : END_DATE_FORMULA
+    );
+
+  dashboardSheet
+    .getRange(cellMap.metabolicScore)
+    .setFormula(METABOLIC_SCORE_FORMULA);
+
+  dashboardSheet
+    .getRange(cellMap.metabolicEvaluation)
+    .setFormula(METABOLIC_EVALUATION_FORMULA);
+
+  if (cellMap.metabolicJudgment) {
+    dashboardSheet
+      .getRange(cellMap.metabolicJudgment)
+      .setFormula(METABOLIC_JUDGMENT_FORMULA);
+  }
 }
 
 
@@ -789,12 +949,12 @@ function refreshAllClientCalendarsDaily() {
 
         const dashboardSheet =
           supportSpreadsheet.getSheetByName(
-            DASHBOARD_SHEET_NAME
+            CALENDAR_DASHBOARD_SHEET_NAME
           );
 
         if (!dashboardSheet) {
           throw new Error(
-            '「' + DASHBOARD_SHEET_NAME +
+            '「' + CALENDAR_DASHBOARD_SHEET_NAME +
             '」シートが見つかりません。'
           );
         }

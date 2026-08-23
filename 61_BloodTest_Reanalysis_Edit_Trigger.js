@@ -184,30 +184,67 @@ function BTORREANALYSIS_handleSupportDailyEdit(e) {
  * @return {Object} ID・氏名を含まない安全サマリー
  */
 function BTORREANALYSIS_installLatestTestSupportDailyTrigger() {
-  const result = {
-    status: 'CHECKING', testTargetVerified: false,
-    existingTriggerCount: 0, triggerCreated: false,
-    blockingReasonCodes: []
-  };
+  let result;
   try {
     BTORREANALYSIS_requireHelpers_();
     const clientId = BTORPROD_readLatestClientId_();
     const client = BTORPROD_resolveClient_(clientId);
-    const spreadsheet = SpreadsheetApp.openById(client.supportDailyId);
-    BTORPROD_verifySupportDailyIdentity_(spreadsheet, clientId);
-    result.testTargetVerified = true;
+    result = BTORREANALYSIS_ensureSupportDailyEditTrigger_(
+      client.supportDailyId, clientId);
+  } catch (error) {
+    result = BTORREANALYSIS_createTriggerResult_();
+    result.status = 'BLOCKING';
+    result.blockingReasonCodes.push(BTORREANALYSIS_errorCode_(error));
+  }
+  console.log('BTORREANALYSIS_TRIGGER_SUMMARY ' + JSON.stringify(result));
+  return result;
+}
+
+/**
+ * Client IDと作成済み日報IDを明示指定して、編集トリガーを冪等に保証する。
+ * 入会処理から安全に再実行でき、既存トリガーは削除しない。
+ * @param {string} supportSpreadsheetId サポート日報Spreadsheet ID
+ * @param {string} clientId Client ID
+ * @return {Object} 個人情報・各種IDを含まない安全サマリー
+ */
+function BTORREANALYSIS_ensureSupportDailyEditTrigger_(
+  supportSpreadsheetId,
+  clientId
+) {
+  const result = BTORREANALYSIS_createTriggerResult_();
+  try {
+    BTORREANALYSIS_requireHelpers_();
+    const normalizedClientId = BTORPROD_text_(clientId);
+    const normalizedSupportId = BTORPROD_extractSpreadsheetId_(
+      supportSpreadsheetId);
+    if (!normalizedClientId || !normalizedSupportId) {
+      throw BTORREANALYSIS_error_('BTORREANALYSIS_TRIGGER_INPUT_INVALID');
+    }
+    result.inputValid = true;
+
+    const registeredClient = BTORPROD_resolveClient_(normalizedClientId);
+    if (String(registeredClient.supportDailyId) !==
+        String(normalizedSupportId)) {
+      throw BTORREANALYSIS_error_(
+        'BTORREANALYSIS_TRIGGER_MASTER_SUPPORT_MISMATCH');
+    }
+    result.masterMatched = true;
+
+    const spreadsheet = SpreadsheetApp.openById(normalizedSupportId);
+    BTORPROD_verifySupportDailyIdentity_(spreadsheet, normalizedClientId);
+    result.supportIdentityMatched = true;
 
     const matches = ScriptApp.getProjectTriggers().filter(function(trigger) {
       return trigger.getHandlerFunction() ===
           BTORREANALYSIS_CONFIG_.HANDLER_FUNCTION &&
         trigger.getEventType() === ScriptApp.EventType.ON_EDIT &&
         String(trigger.getTriggerSourceId() || '') ===
-          String(spreadsheet.getId());
+          String(normalizedSupportId);
     });
     result.existingTriggerCount = matches.length;
     if (matches.length > 1) {
       throw BTORREANALYSIS_error_(
-        'BTORREANALYSIS_TEST_TRIGGER_DUPLICATE');
+        'BTORREANALYSIS_TRIGGER_DUPLICATE');
     }
     if (matches.length === 0) {
       ScriptApp.newTrigger(BTORREANALYSIS_CONFIG_.HANDLER_FUNCTION)
@@ -219,8 +256,15 @@ function BTORREANALYSIS_installLatestTestSupportDailyTrigger() {
     result.status = 'BLOCKING';
     result.blockingReasonCodes.push(BTORREANALYSIS_errorCode_(error));
   }
-  console.log('BTORREANALYSIS_TRIGGER_SUMMARY ' + JSON.stringify(result));
   return result;
+}
+
+function BTORREANALYSIS_createTriggerResult_() {
+  return {
+    status: 'CHECKING', inputValid: false, masterMatched: false,
+    supportIdentityMatched: false, existingTriggerCount: 0,
+    triggerCreated: false, blockingReasonCodes: []
+  };
 }
 
 function BTORREANALYSIS_isTargetEdit_(e) {
@@ -329,6 +373,7 @@ function BTORREANALYSIS_requireHelpers_() {
       typeof BTORPROD_verifyTransfer_ !== 'function' ||
       typeof BTORPROD_rollback_ !== 'function' ||
       typeof BTORPROD_requireUniqueSheet_ !== 'function' ||
+      typeof BTORPROD_extractSpreadsheetId_ !== 'function' ||
       typeof BTORPROD_normalizeItemName_ !== 'function' ||
       typeof BTORPROD_text_ !== 'function' ||
       typeof BTORINPUT60_preflightWriteRange_ !== 'function' ||
