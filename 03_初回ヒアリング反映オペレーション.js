@@ -24,7 +24,8 @@ const HEARING_FORM_RESPONSE_SPREADSHEET_ID_PROPERTY =
  */
 const HEARING_FORM_RESPONSE_SHEET_NAME = 'フォームの回答 1';
 
-const HEARING_DASHBOARD_SHEET_NAME = '記録ダッシュボード';
+const HEARING_DASHBOARD_SHEET_NAME = 'クライアントダッシュボード';
+const HEARING_RECORD_DASHBOARD_SHEET_NAME = '記録ダッシュボード';
 const HEARING_DETAIL_SHEET_NAME = '初回ヒアリング';
 
 const HEARING_TIME_ZONE = 'Asia/Tokyo';
@@ -70,6 +71,7 @@ const HEARING_SKIP_BLANK_RESPONSES = false;
 
 const HEARING_COL_STATUS = 2;              // B列：初回反映オペレーション
 const HEARING_COL_ADMISSION_STATUS = 3;    // C列：入会オペレーション（今回未使用）
+const HEARING_COL_CLIENT_ID = 4;           // D列：Client ID
 const HEARING_COL_LINE_NAME = 5;           // E列：LINE名
 const HEARING_COL_CLIENT_NAME = 6;         // F列：クライアント名
 const HEARING_COL_COURSE_NAME = 7;         // G列：コース名
@@ -93,7 +95,7 @@ const HEARING_STATUS_ERROR = 'エラー';
  * Googleフォームの照合用ヘッダー
  * ======================================================= */
 
-const HEARING_CLIENT_MATCH_HEADER = 'お名前をご入力ください';
+const HEARING_CLIENT_MATCH_HEADER = 'クライアントID';
 
 
 /* =========================================================
@@ -117,33 +119,48 @@ const HEARING_MASTER_MAPPINGS = [
 
 
 /* =========================================================
- * 記録ダッシュボードへの固定セル反映設定
+ * クライアントダッシュボードへの固定セル反映設定
  * ======================================================= */
 
 const HEARING_DASHBOARD_MAPPINGS = [
   {
     header: 'ご年齢',
-    cell: 'W5',
-  },
-  {
-    header: '職業',
-    cell: 'U5',
+    cell: 'B13',
   },
   {
     header: '身長を教えてください（cm ）',
-    cell: 'Y5',
+    cell: 'C13',
   },
   {
     header: '現在の体重を教えて下さい（㎏ ）',
-    cell: 'W8',
+    cell: 'F13',
   },
   {
     header: 'サポート終了後のなりたい姿を教えて下さい',
-    cell: 'T13',
+    cell: 'G13',
   },
   {
     header: '在りたい姿を教えて下さい',
-    cell: 'T16',
+    cell: 'G16',
+  },
+];
+
+function HEARING_getDashboardMappings_(dashboardSheet) {
+  const cellMap = KUROKO_getDashboardCellMap_(dashboardSheet);
+  return [
+    { header: 'ご年齢', cell: cellMap.age },
+    { header: '身長を教えてください（cm ）', cell: cellMap.height },
+    { header: '現在の体重を教えて下さい（㎏ ）', cell: cellMap.currentWeight },
+    { header: 'サポート終了後のなりたい姿を教えて下さい', cell: cellMap.desiredState },
+    { header: '在りたい姿を教えて下さい', cell: cellMap.beingState }
+  ];
+}
+
+/** 今回の移動対象外である既存の職業反映を維持する。 */
+const HEARING_RECORD_DASHBOARD_MAPPINGS = [
+  {
+    header: '職業',
+    cell: 'U5',
   },
 ];
 
@@ -267,7 +284,6 @@ function HEARING_runInitialHearingReflection() {
       );
     }
 
-    const formData = HEARING_getFormResponseData_();
     const lastRow = masterSheet.getLastRow();
 
     if (lastRow < HEARING_MASTER_DATA_START_ROW) {
@@ -291,6 +307,16 @@ function HEARING_runInitialHearingReflection() {
       )
       .getDisplayValues();
 
+    const masterClientIdCounts =
+      HEARING_buildMasterClientIdCounts_(masterValues);
+    let formData;
+    try {
+      formData = HEARING_getFormResponseData_();
+    } catch (error) {
+      HEARING_markEligibleRowsError_(masterSheet, masterValues);
+      throw error;
+    }
+
     masterValues.forEach(function (rowValues, index) {
       const rowNumber = HEARING_MASTER_DATA_START_ROW + index;
       const status = String(
@@ -308,7 +334,8 @@ function HEARING_runInitialHearingReflection() {
         masterSheet,
         rowNumber,
         rowValues,
-        formData
+        formData,
+        masterClientIdCounts
       );
     });
   } catch (error) {
@@ -331,13 +358,25 @@ function HEARING_processClientRow_(
   masterSheet,
   rowNumber,
   rowValues,
-  formData
+  formData,
+  masterClientIdCounts
 ) {
   const clientName = String(
     rowValues[HEARING_COL_CLIENT_NAME - 1] || ''
   ).trim();
 
   try {
+    const clientId = HEARING_normalizeClientId_(
+      rowValues[HEARING_COL_CLIENT_ID - 1]
+    );
+    const clientIdMatchCount = clientId
+      ? Number(masterClientIdCounts[clientId] || 0)
+      : 0;
+
+    if (clientIdMatchCount !== 1) {
+      throw new Error('HEARING_MASTER_CLIENT_ID_NOT_UNIQUE');
+    }
+
     if (!clientName) {
       throw new Error('クライアント名が入力されていません。');
     }
@@ -354,7 +393,7 @@ function HEARING_processClientRow_(
 
     const responseRow = HEARING_findClientResponse_(
       formData,
-      clientName
+      clientId
     );
 
     if (!responseRow) {
@@ -394,6 +433,18 @@ function HEARING_processClientRow_(
       );
     }
 
+    const recordDashboardSheet = supportSpreadsheet.getSheetByName(
+      HEARING_RECORD_DASHBOARD_SHEET_NAME
+    );
+
+    if (!recordDashboardSheet) {
+      throw new Error(
+        'サポート日報に「' +
+          HEARING_RECORD_DASHBOARD_SHEET_NAME +
+          '」シートが見つかりません。'
+      );
+    }
+
     const detailSheet = supportSpreadsheet.getSheetByName(
       HEARING_DETAIL_SHEET_NAME
     );
@@ -412,6 +463,15 @@ function HEARING_processClientRow_(
      */
     HEARING_validateDetailLayout_(detailSheet);
 
+    const hearingDashboardMappings =
+      HEARING_getDashboardMappings_(dashboardSheet);
+    KUROKO_validateDashboardTargetCells_(
+      dashboardSheet,
+      hearingDashboardMappings.map(function(mapping) {
+        return mapping.cell;
+      })
+    );
+
     HEARING_writeToMaster_(
       masterSheet,
       rowNumber,
@@ -422,7 +482,15 @@ function HEARING_processClientRow_(
     HEARING_writeToDashboard_(
       dashboardSheet,
       formData.headerMap,
-      responseRow
+      responseRow,
+      hearingDashboardMappings
+    );
+
+    HEARING_writeToDashboard_(
+      recordDashboardSheet,
+      formData.headerMap,
+      responseRow,
+      HEARING_RECORD_DASHBOARD_MAPPINGS
     );
 
     HEARING_writeToDetailSheet_(
@@ -458,6 +526,43 @@ function HEARING_processClientRow_(
         '、エラー内容：' +
         HEARING_getErrorMessage_(error)
     );
+  }
+}
+
+
+function HEARING_buildMasterClientIdCounts_(masterValues) {
+  const counts = Object.create(null);
+
+  (masterValues || []).forEach(function(rowValues) {
+    const clientId = HEARING_normalizeClientId_(
+      rowValues[HEARING_COL_CLIENT_ID - 1]
+    );
+    if (!clientId) return;
+    counts[clientId] = Number(counts[clientId] || 0) + 1;
+  });
+
+  return counts;
+}
+
+
+function HEARING_markEligibleRowsError_(masterSheet, masterValues) {
+  const targetCells = [];
+
+  (masterValues || []).forEach(function(rowValues, index) {
+    const status = String(
+      rowValues[HEARING_COL_STATUS - 1] || ''
+    ).trim();
+    if (status !== HEARING_STATUS_PREVIOUS_FINISHED &&
+        status !== HEARING_STATUS_WAITING) return;
+    targetCells.push(
+      HEARING_toA1_(HEARING_MASTER_DATA_START_ROW + index, HEARING_COL_STATUS)
+    );
+  });
+
+  if (targetCells.length > 0) {
+    masterSheet.getRangeList(targetCells).getRanges().forEach(function(range) {
+      range.setValue(HEARING_STATUS_ERROR);
+    });
   }
 }
 
@@ -538,7 +643,17 @@ function HEARING_getFormResponseData_() {
   const values = dataRange.getValues();
   const displayValues = dataRange.getDisplayValues();
 
-  const headers = displayValues[0].map(function (header) {
+  const rawHeaders = displayValues[0];
+  const exactClientIdHeaderCount = HEARING_countExactHeaders_(
+    rawHeaders,
+    HEARING_CLIENT_MATCH_HEADER
+  );
+
+  if (exactClientIdHeaderCount !== 1) {
+    throw new Error('HEARING_FORM_CLIENT_ID_HEADER_NOT_UNIQUE');
+  }
+
+  const headers = rawHeaders.map(function (header) {
     return HEARING_normalizeHeader_(header);
   });
 
@@ -597,19 +712,26 @@ function HEARING_createHeaderMap_(headers) {
 }
 
 
+function HEARING_countExactHeaders_(headers, expectedHeader) {
+  return (headers || []).filter(function(header) {
+    return String(header == null ? '' : header).trim() === expectedHeader;
+  }).length;
+}
+
+
 /* =========================================================
  * クライアント回答行の照合
  * ======================================================= */
 
-function HEARING_findClientResponse_(formData, clientName) {
+function HEARING_findClientResponse_(formData, clientId) {
   const matchHeader = HEARING_normalizeHeader_(
     HEARING_CLIENT_MATCH_HEADER
   );
 
-  const nameColumnIndex = formData.headerMap[matchHeader];
-  const normalizedClientName = HEARING_normalizeName_(clientName);
+  const clientIdColumnIndex = formData.headerMap[matchHeader];
+  const normalizedClientId = HEARING_normalizeClientId_(clientId);
 
-  if (!normalizedClientName) {
+  if (!normalizedClientId) {
     return null;
   }
 
@@ -621,12 +743,12 @@ function HEARING_findClientResponse_(formData, clientName) {
     index >= 0;
     index--
   ) {
-    const responseName =
-      formData.displayRows[index][nameColumnIndex];
+    const responseClientId =
+      formData.displayRows[index][clientIdColumnIndex];
 
     if (
-      HEARING_normalizeName_(responseName) ===
-      normalizedClientName
+      HEARING_normalizeClientId_(responseClientId) ===
+      normalizedClientId
     ) {
       return formData.rows[index];
     }
@@ -665,15 +787,16 @@ function HEARING_writeToMaster_(
 
 
 /* =========================================================
- * 記録ダッシュボードへの反映
+ * 指定ダッシュボードへの反映
  * ======================================================= */
 
 function HEARING_writeToDashboard_(
   dashboardSheet,
   headerMap,
-  responseRow
+  responseRow,
+  mappings
 ) {
-  HEARING_DASHBOARD_MAPPINGS.forEach(function (mapping) {
+  mappings.forEach(function (mapping) {
     const result = HEARING_getResponseValue_(
       mapping.header,
       headerMap,
@@ -1051,6 +1174,11 @@ function HEARING_setFixedCellValue_(targetRange, value) {
 /* =========================================================
  * 文字列の正規化
  * ======================================================= */
+
+function HEARING_normalizeClientId_(value) {
+  return String(value == null ? '' : value).trim();
+}
+
 
 function HEARING_normalizeName_(value) {
   let text = String(value == null ? '' : value);
