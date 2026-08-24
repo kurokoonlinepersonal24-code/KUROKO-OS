@@ -214,6 +214,121 @@ function BTORREANALYSIS_isDashboardConfirmationEdit_(e) {
 }
 
 /**
+ * 再分析用編集トリガーを、識別情報を出さずにREAD ONLYで棚卸しする。
+ * @return {Object} 件数だけを含むprivacy-safe summary
+ */
+function BTORREANALYSIS_auditEditTriggersPrivacySafeReadOnly() {
+  const audit = BTORREANALYSIS_collectEditTriggerAudit_();
+  console.log('BTORREANALYSIS_TRIGGER_AUDIT_SUMMARY ' +
+    JSON.stringify(audit.summary));
+  return audit.summary;
+}
+
+/**
+ * 現在の有効日報に一致しない再分析用編集トリガーを、安全条件成立時だけ1件削除する。
+ * @return {Object} 識別情報を含まない削除・再監査summary
+ */
+function BTORREANALYSIS_deleteOrphanEditTriggers() {
+  const result = {
+    status: 'CHECKING', deleteAttempted: false, deletedTriggerCount: 0,
+    before: null, after: null, blockingReasonCodes: []
+  };
+  try {
+    const beforeAudit = BTORREANALYSIS_collectEditTriggerAudit_();
+    result.before = beforeAudit.summary;
+    if (beforeAudit.summary.reanalysisTriggerCount !== 2 ||
+        beforeAudit.summary.activeMatchedTriggerCount !== 1 ||
+        beforeAudit.summary.orphanTriggerCount !== 1 ||
+        beforeAudit.summary.duplicateActiveTriggerCount !== 0 ||
+        beforeAudit.orphanTriggers.length !== 1) {
+      throw BTORREANALYSIS_error_(
+        'BTORREANALYSIS_ORPHAN_DELETE_PREFLIGHT_FAILED');
+    }
+
+    result.deleteAttempted = true;
+    ScriptApp.deleteTrigger(beforeAudit.orphanTriggers[0]);
+    result.deletedTriggerCount = 1;
+
+    const afterAudit = BTORREANALYSIS_collectEditTriggerAudit_();
+    result.after = afterAudit.summary;
+    if (afterAudit.summary.reanalysisTriggerCount !== 1 ||
+        afterAudit.summary.activeMatchedTriggerCount !== 1 ||
+        afterAudit.summary.orphanTriggerCount !== 0 ||
+        afterAudit.summary.duplicateActiveTriggerCount !== 0) {
+      throw BTORREANALYSIS_error_(
+        'BTORREANALYSIS_ORPHAN_DELETE_POST_VERIFY_FAILED');
+    }
+    result.status = 'COMPLETED';
+  } catch (error) {
+    result.status = 'BLOCKING';
+    result.blockingReasonCodes.push(BTORREANALYSIS_errorCode_(error));
+  }
+  console.log('BTORREANALYSIS_TRIGGER_DELETE_SUMMARY ' + JSON.stringify(result));
+  return result;
+}
+
+function BTORREANALYSIS_collectEditTriggerAudit_() {
+  if (typeof BTORPROD_CONFIG_ === 'undefined' ||
+      typeof BTORPROD_extractSpreadsheetId_ !== 'function') {
+    throw BTORREANALYSIS_error_('BTORREANALYSIS_HELPER_UNAVAILABLE');
+  }
+
+  const masterSpreadsheetId = String(PropertiesService.getScriptProperties()
+    .getProperty(BTORPROD_CONFIG_.MASTER_SPREADSHEET_ID_PROPERTY) || '').trim();
+  if (!masterSpreadsheetId) {
+    throw BTORREANALYSIS_error_('BTORREANALYSIS_MASTER_ID_UNAVAILABLE');
+  }
+  const masterSpreadsheet = SpreadsheetApp.openById(masterSpreadsheetId);
+  const masterSheet = masterSpreadsheet.getSheetByName(
+    BTORPROD_CONFIG_.MASTER_SHEET_NAME);
+  if (!masterSheet) {
+    throw BTORREANALYSIS_error_('BTORREANALYSIS_MASTER_SHEET_UNAVAILABLE');
+  }
+
+  const activeSupportIds = {};
+  const lastRow = masterSheet.getLastRow();
+  if (lastRow >= BTORPROD_CONFIG_.MASTER_DATA_START_ROW) {
+    masterSheet.getRange(BTORPROD_CONFIG_.MASTER_DATA_START_ROW,
+      BTORPROD_CONFIG_.MASTER_SUPPORT_DAILY_COLUMN,
+      lastRow - BTORPROD_CONFIG_.MASTER_DATA_START_ROW + 1, 1)
+      .getDisplayValues().forEach(function (row) {
+        const id = BTORPROD_extractSpreadsheetId_(row[0]);
+        if (id) activeSupportIds[id] = true;
+      });
+  }
+
+  const triggers = ScriptApp.getProjectTriggers().filter(function (trigger) {
+    return trigger.getHandlerFunction() ===
+      BTORREANALYSIS_CONFIG_.HANDLER_FUNCTION;
+  });
+  const activeTriggerCounts = {};
+  const orphanTriggers = [];
+  let activeMatchedTriggerCount = 0;
+  let orphanTriggerCount = 0;
+  triggers.forEach(function (trigger) {
+    const sourceId = String(trigger.getTriggerSourceId() || '');
+    if (!sourceId || !activeSupportIds[sourceId]) {
+      orphanTriggerCount += 1;
+      orphanTriggers.push(trigger);
+      return;
+    }
+    activeMatchedTriggerCount += 1;
+    activeTriggerCounts[sourceId] = Number(activeTriggerCounts[sourceId] || 0) + 1;
+  });
+  const duplicateActiveTriggerCount = Object.keys(activeTriggerCounts)
+    .reduce(function (total, sourceId) {
+      return total + Math.max(activeTriggerCounts[sourceId] - 1, 0);
+    }, 0);
+  const summary = {
+    reanalysisTriggerCount: triggers.length,
+    activeMatchedTriggerCount: activeMatchedTriggerCount,
+    orphanTriggerCount: orphanTriggerCount,
+    duplicateActiveTriggerCount: duplicateActiveTriggerCount
+  };
+  return { summary: summary, orphanTriggers: orphanTriggers };
+}
+
+/**
  * 最新Form回答のClient IDから一意解決した日報1件だけに
  * 編集トリガーを設定する。全クライアント展開には使用しない。
  * @return {Object} ID・氏名を含まない安全サマリー
