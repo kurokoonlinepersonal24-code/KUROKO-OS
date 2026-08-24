@@ -17,6 +17,8 @@ const BTORREANALYSIS_CONFIG_ = Object.freeze({
   STATUS_REANALYSIS: '再分析開始',
   STATUS_REFLECTED: '反映',
   STATUS_ERROR: 'エラー',
+  AI_STATUS_EDIT_RANGE: 'N4:N5',
+  AI_STATUS_CONFIRMED: '確認済',
   VALUE_COLUMN: 3,
   OCR_SHEET_NAME: 'OCR貼り付け',
   LOCK_WAIT_MS: 30000
@@ -28,6 +30,20 @@ const BTORREANALYSIS_CONFIG_ = Object.freeze({
  * @return {Object|undefined} 対象編集時だけ安全サマリーを返す
  */
 function BTORREANALYSIS_handleSupportDailyEdit(e) {
+  if (BTORREANALYSIS_isDashboardConfirmationEdit_(e)) {
+    try {
+      if (typeof BTORDASH64_refreshPendingBloodTests !== 'function') {
+        throw new Error('BTORDASH64_REFRESH_UNAVAILABLE');
+      }
+      const dashboardResult = BTORDASH64_refreshPendingBloodTests();
+      if (!dashboardResult || dashboardResult.status !== 'APPLIED') {
+        console.error('BTORDASH64_CONFIRMATION_SYNC_WARNING');
+      }
+    } catch (dashboardSyncError) {
+      console.error('BTORDASH64_CONFIRMATION_SYNC_WARNING');
+    }
+    return;
+  }
   if (typeof BTORAI63_isAnalysisCompleteEdit_ === 'function' &&
       BTORAI63_isAnalysisCompleteEdit_(e)) {
     return BTORAI63_handleAnalysisCompletedEdit_(e);
@@ -180,6 +196,21 @@ function BTORREANALYSIS_handleSupportDailyEdit(e) {
     BTORREANALYSIS_logSafe_(result);
   }
   return result;
+}
+
+function BTORREANALYSIS_isDashboardConfirmationEdit_(e) {
+  if (!e || !e.range || !e.source) return false;
+  const sheet = e.range.getSheet();
+  if (sheet.getName() !== BTORREANALYSIS_CONFIG_.ANALYSIS_SHEET_NAME) {
+    return false;
+  }
+  const target = sheet.getRange(BTORREANALYSIS_CONFIG_.AI_STATUS_EDIT_RANGE);
+  const overlaps = e.range.getRow() <= target.getLastRow() &&
+    e.range.getLastRow() >= target.getRow() &&
+    e.range.getColumn() <= target.getLastColumn() &&
+    e.range.getLastColumn() >= target.getColumn();
+  return overlaps && String(e.value || '') ===
+    BTORREANALYSIS_CONFIG_.AI_STATUS_CONFIRMED;
 }
 
 /**

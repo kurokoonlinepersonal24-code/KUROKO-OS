@@ -990,6 +990,13 @@ function refreshAllClientCalendarsDaily() {
       lock.releaseLock();
     }
   }
+  if (typeof BTORDASH64_refreshPendingBloodTests === 'function') {
+    try {
+      BTORDASH64_refreshPendingBloodTests();
+    } catch (dashboardSyncError) {
+      console.error('BTORDASH64_PERIODIC_SYNC_WARNING');
+    }
+  }
 }
 
 
