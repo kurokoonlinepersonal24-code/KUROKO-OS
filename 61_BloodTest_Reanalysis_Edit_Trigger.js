@@ -28,6 +28,10 @@ const BTORREANALYSIS_CONFIG_ = Object.freeze({
  * @return {Object|undefined} 対象編集時だけ安全サマリーを返す
  */
 function BTORREANALYSIS_handleSupportDailyEdit(e) {
+  if (typeof BTORAI63_isAnalysisCompleteEdit_ === 'function' &&
+      BTORAI63_isAnalysisCompleteEdit_(e)) {
+    return BTORAI63_handleAnalysisCompletedEdit_(e);
+  }
   if (!BTORREANALYSIS_isTargetEdit_(e)) return;
 
   const result = BTORREANALYSIS_createResult_();
