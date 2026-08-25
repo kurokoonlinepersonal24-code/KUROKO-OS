@@ -31,9 +31,45 @@ const ADMISSION_CHECKBOX_COLUMN = 3; // C列：入会オペレーション
 const CLIENT_NAME_COLUMN = 6;        // F列：クライアント名
 const START_DATE_COLUMN = 11;        // K列：開始日
 
+const ADMISSION_CLIENT_ID_COLUMN_ = 4;       // D列：クライアントID
+const ADMISSION_SHARE_EMAIL_COLUMN_ = 13;    // M列：共有先メールアドレス
+
 const CLIENT_FOLDER_URL_COLUMN = 16; // P列：個別フォルダURL
 const DAILY_WORK_URL_COLUMN = 17;    // Q列：毎日ワークURL
 const SUPPORT_SHEET_URL_COLUMN = 18; // R列：個別サポートシートURL
+
+const ADMISSION_PREFILLED_FORM_DEFINITIONS_ = Object.freeze([
+  Object.freeze({
+    key: 'initialHearing', column: 19,
+    formId: '13ZSiFfIAwDnHKhNtHnxEOhoAkmjesasFT45bBr9INSc'
+  }),
+  Object.freeze({
+    key: 'bloodTest', column: 20,
+    formId: '111MDuo3rfJBpSQtqfR-sWdWHcazrzs7TUqoUzxrB3v0'
+  }),
+  Object.freeze({
+    key: 'metabolicScore', column: 21,
+    formId: '1zUU7r8OjbjmDf9XUU4-ctRVfqbI0euq47Ri3k7ynhvM'
+  }),
+  Object.freeze({
+    key: 'bodyMeasurement', column: 22,
+    formId: '15Ljf3yBW_4q8tafOKovqKPBVJBNKI7o7-ruhVLawjZk'
+  }),
+  Object.freeze({
+    key: 'posturePhoto', column: 23,
+    formId: '1Vbwjjv7aGa0j7L7czFM69bzKiFnghIi5KTCjITUev8g'
+  })
+]);
+const ADMISSION_CLIENT_ID_QUESTION_TITLE_ = 'クライアントID';
+const ADMISSION_DASHBOARD_SHEET_NAME_ = 'クライアントダッシュボード';
+const ADMISSION_DASHBOARD_LINKS_ = Object.freeze([
+  Object.freeze({ cell: 'B71', label: '毎日ワーク↗', key: 'dailyWork' }),
+  Object.freeze({ cell: 'D71', label: '初回ヒアリング↗', key: 'initialHearing' }),
+  Object.freeze({ cell: 'B73', label: '血液検査データ↗', key: 'bloodTest' }),
+  Object.freeze({ cell: 'D73', label: '代謝スコア↗', key: 'metabolicScore' }),
+  Object.freeze({ cell: 'B75', label: '各部位測定↗', key: 'bodyMeasurement' }),
+  Object.freeze({ cell: 'D75', label: '姿勢写真↗', key: 'posturePhoto' })
+]);
 
 /** トースト通知のタイトル */
 const TOAST_TITLE = 'KUROKO OS';
@@ -167,6 +203,13 @@ function processAdmissionOperation_(spreadsheet, sheet, row) {
         .getDisplayValue()
     ).trim();
 
+    const clientId = String(
+      sheet.getRange(row, ADMISSION_CLIENT_ID_COLUMN_).getDisplayValue()
+    ).trim();
+    const shareEmail = String(
+      sheet.getRange(row, ADMISSION_SHARE_EMAIL_COLUMN_).getDisplayValue()
+    ).trim();
+
     // K列：開始日
     const startDate = sheet
       .getRange(row, START_DATE_COLUMN)
@@ -179,12 +222,19 @@ function processAdmissionOperation_(spreadsheet, sheet, row) {
       );
     }
 
+    if (!clientId) {
+      throw new Error('ADMISSION_CLIENT_ID_REQUIRED');
+    }
+
     // 開始日が未入力の場合
     if (isBlankValue_(startDate)) {
       throw new Error(
         `${row}行目：開始日を入力してから実行してください。`
       );
     }
+
+
+    const prefilledUrls = ADMISSION_createPrefilledFormUrls_(clientId);
 
     // 必要なフォルダを作成処理前に一度だけ取得・検証
     const requiredFolders =
@@ -231,47 +281,43 @@ function processAdmissionOperation_(spreadsheet, sheet, row) {
       clientName
     );
 
-    // ファイル名・サブフォルダ名を変更
-renameTemplateItemsRecursively_(
-  createdClientFolder,
-  clientName
-);
+    const createdAssets = ADMISSION_resolveCreatedAssets_(
+      createdClientFolder,
+      clientName
+    );
+    const dailyWork = ADMISSION_configureDailyWorkForm_(
+      createdAssets.dailyWorkFormFile,
+      clientName
+    );
+    const supportSpreadsheet = SpreadsheetApp.openById(
+      createdAssets.supportDailyFile.getId()
+    );
+    const dashboardSheet = supportSpreadsheet.getSheetByName(
+      ADMISSION_DASHBOARD_SHEET_NAME_
+    );
+    if (!dashboardSheet) {
+      throw new Error('ADMISSION_DASHBOARD_SHEET_NOT_FOUND');
+    }
 
-// P列：個別フォルダURL
-sheet
-  .getRange(row, CLIENT_FOLDER_URL_COLUMN)
-  .setValue(createdClientFolder.getUrl());
+    const dashboardUrls = Object.assign({}, prefilledUrls, {
+      dailyWork: dailyWork.responderUrl
+    });
+    ADMISSION_writeDashboardLinks_(dashboardSheet, dashboardUrls);
 
-// 作成した個別フォルダ直下のファイルを確認
-const createdFiles = createdClientFolder.getFiles();
+    const masterUrls = [
+      createdClientFolder.getUrl(),
+      dailyWork.editUrl,
+      createdAssets.supportDailyFile.getUrl()
+    ].concat(ADMISSION_PREFILLED_FORM_DEFINITIONS_.map(function(definition) {
+      return prefilledUrls[definition.key];
+    }));
+    sheet.getRange(row, CLIENT_FOLDER_URL_COLUMN, 1, masterUrls.length)
+      .setValues([masterUrls]);
 
-while (createdFiles.hasNext()) {
-  const file = createdFiles.next();
-  const fileName = file.getName();
-  const mimeType = file.getMimeType();
-
-  console.log(
-    `ファイル名：${fileName}｜種類：${mimeType}`
-  );
-
-  // Q列：Googleフォーム＝毎日ワーク
-  if (mimeType === MimeType.GOOGLE_FORMS) {
-    sheet
-      .getRange(row, DAILY_WORK_URL_COLUMN)
-      .setValue(file.getUrl());
-  }
-
-  // R列：Googleスプレッドシート＝サポート日報
-  if (mimeType === MimeType.GOOGLE_SHEETS) {
-    sheet
-      .getRange(row, SUPPORT_SHEET_URL_COLUMN)
-      .setValue(file.getUrl());
-  }
-}
-
-
-// すべて成功した場合のみ「完了」
-statusCell.setValue("完了");
+    ADMISSION_shareSupportDailyReaderBestEffort_(
+      createdAssets.supportDailyFile.getId(),
+      shareEmail
+    );
 
     // すべて成功した場合のみ「完了」
     statusCell.setValue("完了");
@@ -335,6 +381,162 @@ statusCell.setValue("完了");
  * フォルダコピー処理
  * ==========================================
  */
+
+function ADMISSION_createPrefilledFormUrls_(clientId) {
+  const urls = {};
+  ADMISSION_PREFILLED_FORM_DEFINITIONS_.forEach(function(definition) {
+    const form = FormApp.openById(definition.formId);
+    const matches = form.getItems().filter(function(item) {
+      return String(item.getTitle() || '') ===
+        ADMISSION_CLIENT_ID_QUESTION_TITLE_;
+    });
+    if (matches.length !== 1) {
+      throw new Error('ADMISSION_CLIENT_ID_QUESTION_NOT_UNIQUE');
+    }
+    if (matches[0].getType() !== FormApp.ItemType.TEXT) {
+      throw new Error('ADMISSION_CLIENT_ID_QUESTION_NOT_TEXT');
+    }
+    const textItem = matches[0].asTextItem();
+    const url = form.createResponse()
+      .withItemResponse(textItem.createResponse(clientId))
+      .toPrefilledUrl();
+    ADMISSION_requireHttpsUrl_(url, 'ADMISSION_PREFILLED_URL_INVALID');
+    urls[definition.key] = url;
+  });
+  return urls;
+}
+
+
+function ADMISSION_resolveCreatedAssets_(clientFolder, clientName) {
+  const dailyWorkFiles = [];
+  const supportDailyFiles = [];
+  ADMISSION_collectCreatedAssetMatches_(
+    clientFolder,
+    dailyWorkFiles,
+    supportDailyFiles
+  );
+  if (dailyWorkFiles.length === 0) {
+    throw new Error('ADMISSION_DAILY_WORK_FORM_NOT_FOUND');
+  }
+  if (dailyWorkFiles.length > 1) {
+    throw new Error('ADMISSION_DAILY_WORK_FORM_MULTIPLE');
+  }
+  if (supportDailyFiles.length === 0) {
+    throw new Error('ADMISSION_SUPPORT_DAILY_NOT_FOUND');
+  }
+  if (supportDailyFiles.length > 1) {
+    throw new Error('ADMISSION_SUPPORT_DAILY_MULTIPLE');
+  }
+  return {
+    dailyWorkFormFile: dailyWorkFiles[0],
+    supportDailyFile: supportDailyFiles[0]
+  };
+}
+
+
+function ADMISSION_collectCreatedAssetMatches_(
+  folder,
+  dailyWorkFiles,
+  supportDailyFiles
+) {
+  const files = folder.getFiles();
+  while (files.hasNext()) {
+    const file = files.next();
+    if (file.getMimeType() === MimeType.GOOGLE_FORMS) {
+      dailyWorkFiles.push(file);
+    }
+    if (file.getMimeType() === MimeType.GOOGLE_SHEETS) {
+      supportDailyFiles.push(file);
+    }
+  }
+
+  const subFolders = folder.getFolders();
+  while (subFolders.hasNext()) {
+    ADMISSION_collectCreatedAssetMatches_(
+      subFolders.next(),
+      dailyWorkFiles,
+      supportDailyFiles
+    );
+  }
+}
+
+
+function ADMISSION_configureDailyWorkForm_(formFile, clientName) {
+  const form = FormApp.openById(formFile.getId());
+  form.setTitle(clientName + '様：毎日ワーク');
+  if (typeof form.setPublished !== 'function') {
+    throw new Error('ADMISSION_FORM_PUBLISH_CONTROL_UNAVAILABLE');
+  }
+  form.setPublished(true);
+  form.setAcceptingResponses(true);
+  const editUrl = form.getEditUrl();
+  const responderUrl = form.getPublishedUrl();
+  ADMISSION_requireHttpsUrl_(editUrl, 'ADMISSION_DAILY_WORK_EDIT_URL_INVALID');
+  ADMISSION_requireHttpsUrl_(
+    responderUrl,
+    'ADMISSION_DAILY_WORK_RESPONDER_URL_INVALID'
+  );
+  return { editUrl: editUrl, responderUrl: responderUrl };
+}
+
+
+function ADMISSION_writeDashboardLinks_(dashboardSheet, urls) {
+  const targets = ADMISSION_DASHBOARD_LINKS_.map(function(definition) {
+    const target = dashboardSheet.getRange(definition.cell);
+    if (target.getFormula()) {
+      throw new Error('ADMISSION_DASHBOARD_LINK_FORMULA_PROTECTED');
+    }
+    const mergedRanges = target.getMergedRanges();
+    if (mergedRanges.length > 0 &&
+        (target.getRow() !== mergedRanges[0].getRow() ||
+         target.getColumn() !== mergedRanges[0].getColumn())) {
+      throw new Error('ADMISSION_DASHBOARD_LINK_NOT_MERGE_ANCHOR');
+    }
+    const url = urls[definition.key];
+    ADMISSION_requireHttpsUrl_(url, 'ADMISSION_DASHBOARD_LINK_URL_INVALID');
+    return { definition: definition, target: target, url: url };
+  });
+
+  targets.forEach(function(item) {
+    item.target.setRichTextValue(SpreadsheetApp.newRichTextValue()
+      .setText(item.definition.label)
+      .setLinkUrl(item.url)
+      .build());
+  });
+}
+
+
+function ADMISSION_shareSupportDailyReaderBestEffort_(fileId, emailAddress) {
+  try {
+    if (!emailAddress) throw new Error('ADMISSION_SHARE_EMAIL_EMPTY');
+    Drive.Permissions.create({
+      type: 'user',
+      role: 'reader',
+      emailAddress: emailAddress
+    }, fileId, {
+      sendNotificationEmail: false,
+      supportsAllDrives: true,
+      fields: 'id'
+    });
+    console.log('ADMISSION_SUPPORT_SHARE ' + JSON.stringify({
+      status: 'SUCCESS', shared: true
+    }));
+    return true;
+  } catch (ignored) {
+    console.error('ADMISSION_SUPPORT_SHARE ' + JSON.stringify({
+      status: 'WARNING', shared: false
+    }));
+    return false;
+  }
+}
+
+
+function ADMISSION_requireHttpsUrl_(value, errorCode) {
+  const url = String(value || '').trim();
+  if (!/^https:\/\//.test(url)) throw new Error(errorCode);
+  return url;
+}
+
 
 /**
  * コピー元フォルダの中身を、コピー先へすべてコピーする
